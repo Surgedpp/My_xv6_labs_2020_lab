@@ -1,6 +1,6 @@
 struct stat;
 struct rtcdate;
-
+struct sysinfo;
 // system calls
 int fork(void);
 int exit(int) __attribute__((noreturn));
@@ -23,6 +23,8 @@ int getpid(void);
 char* sbrk(int);
 int sleep(int);
 int uptime(void);
+int trace(int); //用户态程序 trace系统调用的跳板函数入口
+int sysinfo(struct sysinfo*);//sysinfo系统调用的跳板函数入口，传入参数为结构体指针
 
 // ulib.c
 int stat(const char*, struct stat*);
