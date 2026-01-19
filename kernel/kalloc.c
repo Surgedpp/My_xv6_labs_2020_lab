@@ -16,26 +16,26 @@ extern char end[]; // first address after kernel.
 
 struct run {
   struct run *next;
-};
+}; //空闲列表的元素
 
 struct {
-  struct spinlock lock;
+  struct spinlock lock;//自旋锁,适用于锁使用者保持锁时间比较短的情况
   struct run *freelist;
-} kmem;
+} kmem; //空闲列表结构体
 
 void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
-  freerange(end, (void*)PHYSTOP);
+  freerange(end, (void*)PHYSTOP);//将内存添加到空闲列表中
 }
 
 void
 freerange(void *pa_start, void *pa_end)
 {
   char *p;
-  p = (char*)PGROUNDUP((uint64)pa_start);
-  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
+  p = (char*)PGROUNDUP((uint64)pa_start); //向上取整到页边界
+  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE) //单位是页：4096字节
     kfree(p);
 }
 
@@ -43,6 +43,7 @@ freerange(void *pa_start, void *pa_end)
 // which normally should have been returned by a
 // call to kalloc().  (The exception is when
 // initializing the allocator; see kinit above.)
+//其目的是将一个不再使用的物理页（Physical Page）回收到内核的空闲内存链表（freelist）中
 void
 kfree(void *pa)
 {
@@ -52,12 +53,12 @@ kfree(void *pa)
     panic("kfree");
 
   // Fill with junk to catch dangling refs.
-  memset(pa, 1, PGSIZE);
+  memset(pa, 1, PGSIZE);//用垃圾数据填充内存,以防止悬空引用
 
   r = (struct run*)pa;
 
   acquire(&kmem.lock);
-  r->next = kmem.freelist;
+  r->next = kmem.freelist; //头插法
   kmem.freelist = r;
   release(&kmem.lock);
 }

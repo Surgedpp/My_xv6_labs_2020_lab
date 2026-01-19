@@ -51,6 +51,9 @@ exec(char *path, char **argv)
     uint64 sz1;
     if((sz1 = uvmalloc(pagetable, sz, ph.vaddr + ph.memsz)) == 0)
       goto bad;
+    if(sz1 >= PLIC){
+      goto bad;
+    }
     sz = sz1;
     if(ph.vaddr % PGSIZE != 0)
       goto bad;
@@ -107,7 +110,14 @@ exec(char *path, char **argv)
     if(*s == '/')
       last = s+1;
   safestrcpy(p->name, last, sizeof(p->name));
-    
+  
+  // 清除内核页表中对程序内存的旧映射，然后重新建立映射
+  // 建议直接清理到 PLIC，确保内核页表的用户映射区完全干净
+    if (oldsz > 0) {
+        uvmunmap(p->kama_kernel_pagetable, 0, PGROUNDUP(oldsz)/PGSIZE, 0);
+    }
+  kama_kvm_copy_mappings(pagetable, p->kama_kernel_pagetable, 0, sz); //重新建立内核页表对用户空间的映射
+
   // Commit to the user image.
   oldpagetable = p->pagetable;
   p->pagetable = pagetable;
@@ -116,6 +126,9 @@ exec(char *path, char **argv)
   p->trapframe->sp = sp; // initial stack pointer
   proc_freepagetable(oldpagetable, oldsz);
 
+  if(p->pid == 1){
+    kama_vmprint(p->pagetable); //打印第一个进程的页表
+  }
   return argc; // this ends up in a0, the first argument to main(argc, argv)
 
  bad:

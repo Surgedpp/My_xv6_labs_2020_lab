@@ -108,7 +108,7 @@ void            yield(void);
 int             either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
 int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
 void            procdump(void);
-
+void            kama_kvm_free_pagetable(pagetable_t pagetable);
 // swtch.S
 void            swtch(struct context*, struct context*);
 
@@ -158,10 +158,12 @@ void            uartputc_sync(int);
 int             uartgetc(void);
 
 // vm.c
+void            kama_kvm_map_pagetable(pagetable_t pgtbl);
+pagetable_t     kama_kvminit_newpgtbl();
 void            kvminit(void);
 void            kvminithart(void);
-uint64          kvmpa(uint64);
-void            kvmmap(uint64, uint64, uint64, int);
+uint64          kvmpa(pagetable_t pgtbl, uint64 va);
+void            kvmmap(pagetable_t pgtbl, uint64 va, uint64 pa, uint64 sz, int perm);
 int             mappages(pagetable_t, uint64, uint64, uint64, int);
 pagetable_t     uvmcreate(void);
 void            uvminit(pagetable_t, uchar *, uint);
@@ -178,7 +180,10 @@ uint64          walkaddr(pagetable_t, uint64);
 int             copyout(pagetable_t, uint64, char *, uint64);
 int             copyin(pagetable_t, char *, uint64, uint64);
 int             copyinstr(pagetable_t, char *, uint64, uint64);
-
+int             kama_vmprint(pagetable_t pagetable);
+int             kama_kvm_copy_mappings(pagetable_t src, pagetable_t dst, uint64 start, uint64 sz);
+uint64          kama_kvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz); 
+pte_t *         walk(pagetable_t pagetable, uint64 va, int alloc);
 // plic.c
 void            plicinit(void);
 void            plicinithart(void);
@@ -223,3 +228,7 @@ int             sockread(struct sock *, uint64, int);
 int             sockwrite(struct sock *, uint64, int);
 void            sockrecvudp(struct mbuf*, uint32, uint16, uint16);
 #endif
+
+//vmcopyin.c
+int             copyin_new(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len);
+int             copyinstr_new(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max);

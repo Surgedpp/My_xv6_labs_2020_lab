@@ -30,7 +30,7 @@ procinit(void)
   initlock(&pid_lock, "nextpid");
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
-
+      /*
       // Allocate a page for the process's kernel stack.
       // Map it high in memory, followed by an invalid
       // guard page.
@@ -40,6 +40,7 @@ procinit(void)
       uint64 va = KSTACK((int) (p - proc));
       kvmmap(va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
       p->kstack = va;
+      */
   }
   kvminithart();
 }
@@ -89,6 +90,7 @@ allocpid() {
 // If found, initialize state required to run in the kernel,
 // and return with p->lock held.
 // If there are no free procs, or a memory allocation fails, return 0.
+// 实现进程分配函数，为进程创建独立的内核页表与用户页表
 static struct proc*
 allocproc(void)
 {
@@ -105,7 +107,7 @@ allocproc(void)
   return 0;
 
 found:
-  p->pid = allocpid();
+  p->pid = allocpid(); //分配进程ID
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -113,15 +115,26 @@ found:
     return 0;
   }
 
-  // An empty user page table.
+  // An empty user page table. 为进程创建用户页表
   p->pagetable = proc_pagetable(p);
   if(p->pagetable == 0){
     freeproc(p);
     release(&p->lock);
     return 0;
   }
+  //An empty kernel page table for the process. 为进程创建内核页表
+  p->kama_kernel_pagetable = kama_kvminit_newpgtbl();
+  //分配一个物理页，作为进程的内核栈
+  char * pa = kalloc();
+  if(pa == 0){
+    panic("kalloc");
+  }
+  uint64 va = KSTACK((int)0);//进程内核栈的固定逻辑地址
+  //将内核栈映射到进程的内核页表中
+  kvmmap(p->kama_kernel_pagetable, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
+  p->kstack = va; //记录内核栈的虚拟地址
 
-  // Set up new context to start executing at forkret,
+    // Set up new context to start executing at forkret,
   // which returns to user space.
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
@@ -129,7 +142,17 @@ found:
 
   return p;
 }
-
+void kama_kvm_free_pagetable(pagetable_t pagetable){
+   for(int i = 0; i < 512; i++){
+    pte_t pte = pagetable[i];
+    if((pte & PTE_V) && (pte & (PTE_R|PTE_W|PTE_X)) == 0){ //中间目录节点需释放，叶子节点指向目标物理页，不做处理
+      uint64 child = PTE2PA(pte);
+      kama_kvm_free_pagetable((pagetable_t)child);
+      pagetable[i] = 0;
+    }
+  }
+    kfree((void*)pagetable);
+}
 // free a proc structure and the data hanging from it,
 // including user pages.
 // p->lock must be held.
@@ -149,6 +172,15 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+  p->state = UNUSED;
+
+  //释放进程的内核栈
+  void* kstack_pa = (void*)kvmpa(p->kama_kernel_pagetable, p->kstack);
+  kfree(kstack_pa);
+  p->kstack = 0;
+  //释放进程的内核页表,递归释放进程独享的页表，释放页表本身所占的空间，但不释放页表映射的物理页
+  kama_kvm_free_pagetable(p->kama_kernel_pagetable);
+  p->kama_kernel_pagetable = 0;
   p->state = UNUSED;
 }
 
@@ -220,6 +252,18 @@ userinit(void)
   // and data into it.
   uvminit(p->pagetable, initcode, sizeof(initcode));
   p->sz = PGSIZE;
+  // 同步映射前，确保 sz 已经对齐，防止同步函数漏掉页面
+  if(kama_kvm_copy_mappings(p->pagetable, p->kama_kernel_pagetable, 0, p->sz) < 0)
+    panic("userinit: copy mappings failed");
+
+  // 调试：确认内核页表中 0x0 处是否有有效映射
+  pte_t *pte = walk(p->kama_kernel_pagetable, 0, 0);
+  if(pte == 0 || !(*pte & PTE_V)){
+    panic("userinit: kernel pagetable missing mapping at 0x0");
+    pte_t *upte = walk(p->pagetable, 0, 0);
+    pte_t *kpte = walk(p->kama_kernel_pagetable, 0, 0);
+    printf("User PTE at 0: %p, Kernel PTE at 0: %p\n", *upte, *kpte);
+  }
 
   // prepare for the very first "return" from kernel to user.
   p->trapframe->epc = 0;      // user program counter
@@ -240,14 +284,27 @@ growproc(int n)
 {
   uint sz;
   struct proc *p = myproc();
-
+  
   sz = p->sz;
   if(n > 0){
-    if((sz = uvmalloc(p->pagetable, sz, sz + n)) == 0) {
+    //1.确保进程的用户空间大小不超过PLIC
+    if(sz+n >= PLIC){
       return -1;
     }
+    //2.为进程的用户页表分配新的物理页，并建立映射
+    uint64 newsz;
+    if((newsz = uvmalloc(p->pagetable, sz, sz + n)) == 0)
+      return -1;
+      //3.在内核页表中同步映射新增的用户空间
+    if(kama_kvm_copy_mappings(p->pagetable, p->kama_kernel_pagetable, sz, n) != 0) {
+      uvmdealloc(p->pagetable, newsz, sz);
+      return -1;
+    }
+    sz = newsz;
   } else if(n < 0){
-    sz = uvmdealloc(p->pagetable, sz, sz + n);
+    uvmdealloc(p->pagetable, sz, sz + n);
+    //在内核页表中取消映射减少的用户空间
+    sz = kama_kvmdealloc(p->kama_kernel_pagetable, sz, sz + n);
   }
   p->sz = sz;
   return 0;
@@ -273,6 +330,14 @@ fork(void)
     release(&np->lock);
     return -1;
   }
+  
+  // Copy user page table mappings to the child's kernel page table.
+  if(kama_kvm_copy_mappings(np->pagetable, np->kama_kernel_pagetable, 0, p->sz) < 0){
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
+  
   np->sz = p->sz;
 
   np->parent = p;
@@ -453,6 +518,8 @@ wait(uint64 addr)
 //  - swtch to start running that process.
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
+//CPU级的进程调度器，每个CPU在设置好自己之后都会调用scheduler()。scheduler()函数不会返回。
+//它会循环执行以下操作：选择一个要运行的进程，切换到该进程开始运行，最终该进程通过swtch函数将控制权转移回调度器。
 void
 scheduler(void)
 {
@@ -473,7 +540,12 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
-        swtch(&c->context, &p->context);
+        //切换到进程独立的内核页表
+        //当需要切换进程或初始化内核时，会使用w_satp函数写入新的SATP值，从而切换到不同的页表，实现进程间的虚拟地址空间隔离。
+        w_satp(MAKE_SATP(p->kama_kernel_pagetable));
+        sfence_vma();// 刷新地址转换缓存（TLB）
+        swtch(&c->context, &p->context);//调度，切换到进程的上下文
+        kvminithart();//切换回全局内核页表
 
         // Process is done running for now.
         // It should have changed its p->state before coming back.

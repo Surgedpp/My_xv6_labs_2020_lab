@@ -80,13 +80,14 @@ struct trapframe {
   /* 280 */ uint64 t6;
 };
 
+//进程控制块PCB
 enum procstate { UNUSED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
 // Per-process state
 struct proc {
   struct spinlock lock;
 
-  // p->lock must be held when using these:
+  // p->lock must be held when using these: 状态与管理
   enum procstate state;        // Process state
   struct proc *parent;         // Parent process
   void *chan;                  // If non-zero, sleeping on chan
@@ -94,13 +95,14 @@ struct proc {
   int xstate;                  // Exit status to be returned to parent's wait
   int pid;                     // Process ID
 
-  // these are private to the process, so p->lock need not be held.
+  // these are private to the process, so p->lock need not be held. 内存与地址空间
   uint64 kstack;               // Virtual address of kernel stack
   uint64 sz;                   // Size of process memory (bytes)
   pagetable_t pagetable;       // User page table
-  struct trapframe *trapframe; // data page for trampoline.S
-  struct context context;      // swtch() here to run process
+  struct trapframe *trapframe; // data page for trampoline.S 当进程在用户态和内核态之间切换时，用来保存/恢复所有的寄存器值（如 a0-a7, ra, sp 等）
+  struct context context;      // swtch() here to run process 内核级上下文切换。当 xv6 的调度器在不同进程间切换时，会利用 swtch.S 汇编函数将当前的寄存器保存到这里
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  pagetable_t kama_kernel_pagetable; //进程的内核页表
 };
