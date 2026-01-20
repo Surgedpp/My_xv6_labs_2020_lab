@@ -77,9 +77,17 @@ usertrap(void)
     exit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
-    yield();
-
+  // 改为触发时钟中断时进行kama alarm处理
+  if(which_dev == 2){
+  //触发时钟中断的条件：1.设置了时钟 2.时钟倒计时已结束 3.没有其他时钟正在运行
+  if(p->kama_alarm_interval!=0 && --p->kama_alarm_ticks <=0 && p->kama_alarm_goingoff == 0){
+      p->kama_alarm_ticks = p->kama_alarm_interval; //重置倒计时
+      p->kama_alarm_goingoff = 1; //标记正在处理中断
+      *p->kama_alarm_tf = *(p->trapframe); //保存被中断时的trapframe
+      p->trapframe->epc = (uint64)p->kama_alarm_handler;//执行中断回调函数
+    }
+  yield();
+  }
   usertrapret();
 }
 
@@ -118,14 +126,14 @@ usertrapret(void)
   // set S Exception Program Counter to the saved user pc.
   w_sepc(p->trapframe->epc);
 
-  // tell trampoline.S the user page table to switch to.
+  // tell trampoline.S the user page table to switch to.存在a1寄存器中
   uint64 satp = MAKE_SATP(p->pagetable);
 
   // jump to trampoline.S at the top of memory, which 
   // switches to the user page table, restores user registers,
   // and switches to user mode with sret.
-  uint64 fn = TRAMPOLINE + (userret - trampoline);
-  ((void (*)(uint64,uint64))fn)(TRAPFRAME, satp);
+  uint64 fn = TRAMPOLINE + (userret - trampoline); // address of userret in trampoline.S
+  ((void (*)(uint64,uint64))fn)(TRAPFRAME, satp); // jump to userret in trampoline.S，传入两个参数，分别存在a0 a1中
 }
 
 // interrupts and exceptions from kernel code go here via kernelvec,
@@ -134,6 +142,7 @@ void
 kerneltrap()
 {
   int which_dev = 0;
+  //由于yield会引起时钟中断，所以要保存现场
   uint64 sepc = r_sepc();
   uint64 sstatus = r_sstatus();
   uint64 scause = r_scause();
@@ -218,3 +227,20 @@ devintr()
   }
 }
 
+//实现具体的kama_sysalarm系统调用功能
+//设置进程中时钟相关的属性
+int kama_sigalarm(int ticks,void(*handler)()){
+  struct proc *p = myproc();
+  p->kama_alarm_interval = ticks;
+  p->kama_alarm_handler = handler;
+  p->kama_alarm_ticks = ticks;
+  return 0;
+}
+
+//将进程恢复到alarm中断前的状态
+int kama_sigreturn(){
+  struct proc *p = myproc();
+  *p->trapframe = *(p->kama_alarm_tf); //恢复被中断时的trapframe
+  p->kama_alarm_goingoff = 0; //标记中断处理
+  return 0;
+}

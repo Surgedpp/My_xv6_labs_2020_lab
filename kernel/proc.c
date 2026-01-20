@@ -113,6 +113,18 @@ found:
     return 0;
   }
 
+  //给alarm_trapframe分配空间
+  if((p->kama_alarm_tf = (struct trapframe *)kalloc()) == 0){
+    kfree((void*)p->trapframe);
+    p->trapframe = 0;
+    release(&p->lock);
+    return 0;
+  }
+  p->kama_alarm_interval = 0;
+  p->kama_alarm_handler = 0;
+  p->kama_alarm_ticks = 0;
+  p->kama_alarm_goingoff = 0;
+
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
   if(p->pagetable == 0){
@@ -149,6 +161,14 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+  
+
+  //时钟中断相关
+  p->kama_alarm_interval = 0;
+  p->kama_alarm_handler = 0;
+  p->kama_alarm_ticks = 0;
+  p->kama_alarm_goingoff = 0;
+  
   p->state = UNUSED;
 }
 

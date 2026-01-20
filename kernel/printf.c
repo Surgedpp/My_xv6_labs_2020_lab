@@ -16,7 +16,7 @@
 #include "proc.h"
 
 volatile int panicked = 0;
-
+void kama_backtrace();
 // lock to avoid interleaving concurrent printf's.
 static struct {
   struct spinlock lock;
@@ -124,6 +124,7 @@ panic(char *s)
   panicked = 1; // freeze uart output from other CPUs
   for(;;)
     ;
+  kama_backtrace();
 }
 
 void
@@ -131,4 +132,15 @@ printfinit(void)
 {
   initlock(&pr.lock, "pr");
   pr.locking = 1;
+}
+
+//backtrace函数用于打印当前函数调用栈的信息，帮助调试程序
+void kama_backtrace(){
+  uint64 fp = r_fp();
+  printf("backtrace:\n");
+  while(PGROUNDDOWN(fp) != PGROUNDUP(fp)){ //检查帧指针fp是否有效
+    uint64 ra = *((uint64 *)(fp - 8)); //获取返回地址return address
+    printf("  ra %p\n", ra);//打印返回地址
+    fp = *(uint64 *)(fp-16); //获取上一个栈帧的帧指针
+  }
 }

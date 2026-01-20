@@ -98,7 +98,9 @@ userret:
 
         # put the saved user a0 in sscratch, so we
         # can swap it with our a0 (TRAPFRAME) in the last step.
+        # 112(a0) 是trapframe中a0的位置,其存的值是执行系统调用的返回值；而a0寄存器指向的是trapframe的指针
         ld t0, 112(a0)
+        # 将t0与sscratch做交换
         csrw sscratch, t0
 
         # restore all but a0 from TRAPFRAME

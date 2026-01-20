@@ -103,4 +103,11 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  //时钟中断相关
+  int kama_alarm_interval;     //时钟周期，为0代表禁用
+  void (*kama_alarm_handler)();//时钟回调处理函数
+  int kama_alarm_ticks;        //已运行的时钟周期
+  int kama_alarm_goingoff;    //是否正在处理时钟中断
+  struct trapframe* kama_alarm_tf; //保存被中断时的trapframe,用户恢复进程中断前的状态
 };
