@@ -5,7 +5,8 @@
 #include "riscv.h"
 #include "defs.h"
 #include "fs.h"
-
+#include "spinlock.h"
+#include "proc.h"
 /*
  * the kernel's page table.
  */
@@ -14,6 +15,8 @@ pagetable_t kernel_pagetable;
 extern char etext[];  // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
+int kama_uvmshouldallocate(uint64 va);
+void kama_uvmlazyalloc(uint64 va);
 
 /*
  * create a direct-map page table for the kernel.
@@ -170,6 +173,7 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
 // Remove npages of mappings starting from va. va must be
 // page-aligned. The mappings must exist.
 // Optionally free the physical memory.
+//解除映射关系需要跳过不存在的页表项（惰性分配）
 void
 uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 {
@@ -181,9 +185,11 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 
   for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
     if((pte = walk(pagetable, a, 0)) == 0)
-      panic("uvmunmap: walk");
+      continue;
+      //panic("uvmunmap: walk");  惰性分配，遇到不存在的页表项直接跳过
     if((*pte & PTE_V) == 0)
-      panic("uvmunmap: not mapped");
+      continue;
+      //panic("uvmunmap: not mapped");
     if(PTE_FLAGS(*pte) == PTE_V)
       panic("uvmunmap: not a leaf");
     if(do_free){
@@ -315,9 +321,11 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
-      panic("uvmcopy: pte should exist");
+      //panic("uvmcopy: pte should exist");
+      continue; //惰性分配，跳过不存在的页表项
     if((*pte & PTE_V) == 0)
-      panic("uvmcopy: page not present");
+      //panic("uvmcopy: page not present");
+      continue; //惰性分配，跳过不存在的页表项
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
     if((mem = kalloc()) == 0)
@@ -355,7 +363,9 @@ int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
   uint64 n, va0, pa0;
-
+  if(kama_uvmshouldallocate(dstva)){//遇到没分配的虚拟地址马上进行分配
+    kama_uvmlazyalloc(dstva);
+  }
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
     pa0 = walkaddr(pagetable, va0);
@@ -380,7 +390,9 @@ int
 copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
   uint64 n, va0, pa0;
-
+  if(kama_uvmshouldallocate(srcva)){//遇到没分配的虚拟地址马上进行分配
+    kama_uvmlazyalloc(srcva);
+  }
   while(len > 0){
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pagetable, va0);
@@ -439,4 +451,35 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   } else {
     return -1;
   }
+}
+//判断页面是否为之前惰性分配的地址，是的话返回1
+int kama_uvmshouldallocate(uint64 va){
+    pte_t* pte;
+    struct proc* p = myproc();
+
+    return va < p->sz                 //确保地址在进程内存大小范围内
+        && PGROUNDDOWN(va)!= r_sp() //确保地址不在guard page中
+        && (((pte = walk(p->pagetable,va,0)) == 0) || ((*pte & PTE_V) == 0)); //确定页表项不存在
+}
+
+//给惰性分配的页面分配并映射物理地址
+void kama_uvmlazyalloc(uint64 va){ 
+    struct proc* p =myproc();
+    char* pa = kalloc();
+    if(pa == 0){
+      printf("lazy alloc: failed to allocate physical memory\n");
+      p->killed = 1;
+      return;
+    }
+    else{
+      memset(pa, 0, PGSIZE);
+      //物理内存映射
+      if(mappages(p->pagetable,PGROUNDDOWN(va),PGSIZE,(uint64)pa,PTE_R | PTE_U | PTE_W |PTE_X)!=0){
+        printf("lazy alloc: failed to map page\n");
+        kfree(pa);
+        p->killed = 1;
+        return;
+      }
+    }
+    return;
 }

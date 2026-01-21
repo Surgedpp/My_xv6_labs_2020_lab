@@ -67,10 +67,17 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else {
-    printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
-    printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
-    p->killed = 1;
+  } 
+  else {
+    uint64 va = r_stval();//出错的虚拟地址
+    if((r_scause()==13 || r_scause()==15) && kama_uvmshouldallocate(va)){ //load/store page fault 并且属于惰性分配页面出错
+        kama_uvmlazyalloc(va);//分配物理内存，并在也表上映射
+    }
+    else{
+        printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
+        printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
+        p->killed = 1;
+    }
   }
 
   if(p->killed)

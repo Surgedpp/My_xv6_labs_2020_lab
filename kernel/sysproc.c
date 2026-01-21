@@ -38,6 +38,7 @@ sys_wait(void)
   return wait(p);
 }
 
+//基于惰性分配改变sbrk()函数，不再调用growproc()，仅让sz加上新增的内存
 uint64
 sys_sbrk(void)
 {
@@ -47,8 +48,16 @@ sys_sbrk(void)
   if(argint(0, &n) < 0)
     return -1;
   addr = myproc()->sz;
-  if(growproc(n) < 0)
-    return -1;
+  
+  struct proc* p = myproc();
+  if(n > 0){        //增加内存仅修改sz值
+    p->sz += n;
+    }
+  else if (n < 0){  //缩减内存需执行真正的释放操作
+    if(p->sz + n < 0)
+      return -1;
+    p->sz = uvmdealloc(p->pagetable, p->sz, p->sz + n);
+  }
   return addr;
 }
 
