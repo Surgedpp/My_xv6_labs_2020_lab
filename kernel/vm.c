@@ -6,6 +6,7 @@
 #include "defs.h"
 #include "fs.h"
 
+
 /*
  * the kernel's page table.
  */
@@ -305,21 +306,39 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 // physical memory.
 // returns 0 on success, -1 on failure.
 // frees any allocated pages on failure.
+
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
-
   for(i = 0; i < sz; i += PGSIZE){
+    // 1. 获取物理页面的内核指针 pa
+  // 2. 这里的 i 是当前处理的虚拟地址
     if((pte = walk(old, i, 0)) == 0)
       panic("uvmcopy: pte should exist");
     if((*pte & PTE_V) == 0)
       panic("uvmcopy: page not present");
     pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);
+
+    // 写时复制，仅在真正写的时候才分配物理内存，将原本需要写的页去掉复制功能，加上PTE_COW标志；
+    // 只读页不作修改
+    if(*pte & PTE_W){
+      *pte &= ~PTE_W;               //去掉写权限
+      *pte |= PTE_COW;              //加上写时复制标志
+    }
+    flags = PTE_FLAGS(*pte);        //获取当前父进程pte的标志位
+    if(mappages(new, i, PGSIZE, (uint64)pa, flags) != 0){  //在子进程页表中建立映射，父子进程的PTE指向同一个物理页，该页为只读或写时复制页
+      goto err;
+    }
+    //由于子进程也映射到了该物理页，因此需要增加该物理页的引用计数
+    kama_krefpage((void*)pa);  //创建一个物理页的新映射，引用计数+1，当多个进程都映射到同一片物理内存page时，引用计数会增加
+                               //调用kfree()时，引用计数-1，当引用计数为0时，会释放该物理页
+
+
+    //去掉下面复制内存的代码
+    /*
     if((mem = kalloc()) == 0)
       goto err;
     memmove(mem, (char*)pa, PGSIZE);
@@ -327,6 +346,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       kfree(mem);
       goto err;
     }
+      */
   }
   return 0;
 
@@ -357,6 +377,14 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
   uint64 n, va0, pa0;
 
   while(len > 0){
+
+    //检查dstva所在页是否是COW页，如果是的话需要对其分配物理内存
+    if(kama_uvmcheckcowpage(dstva)){
+        if(kama_uvmcowcopy(dstva) !=0){
+            return -1;
+        }
+    }
+
     va0 = PGROUNDDOWN(dstva);
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
@@ -440,3 +468,4 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
     return -1;
   }
 }
+

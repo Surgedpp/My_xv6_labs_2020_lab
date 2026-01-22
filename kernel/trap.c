@@ -15,7 +15,8 @@ extern char trampoline[], uservec[], userret[];
 void kernelvec();
 
 extern int devintr();
-
+int kama_uvmcheckcowpage(uint64 va);
+int kama_uvmcowcopy(uint64 va);
 void
 trapinit(void)
 {
@@ -67,7 +68,17 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else {
+  }
+
+  else if((r_scause()==13 || r_scause()==15) && kama_uvmcheckcowpage(r_stval())) {
+    // 发生页面错误，检测为写时复制异常，执行写时复制
+    if(kama_uvmcowcopy(r_stval())==-1){
+      printf("kama_uvmcowcopy error\n");
+      p->killed = 1;
+    }
+  }
+
+  else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
     p->killed = 1;
@@ -218,3 +229,37 @@ devintr()
   }
 }
 
+
+//检查是否为写时复制异常，错误虚拟地址va对应的页表项PTE是否存在且具有PTE_COW标志
+int kama_uvmcheckcowpage(uint64 va){
+    pte_t *pte;
+    struct proc *p = myproc();
+    return va < p->sz && (pte = walk(p->pagetable, va,0)) != 0 && (PTE_V & *pte) && (PTE_COW & *pte);
+    //      页面范围内      获取va对应的pte，地址有映射         检查pte是否存在且具有PTE_COW标志且有效
+}
+
+//执行写时复制，将写时复制页复制一份，更新页表项
+int kama_uvmcowcopy(uint64 va){
+    pte_t *pte;
+    struct proc *p = myproc();
+    if((pte = walk(p->pagetable, va, 0)) == 0){ //获取va对应的pte
+         panic("uvmcowcopy: walk");
+    }
+
+    uint64 pa = PTE2PA(*pte); //获取物理地址
+    uint64 new = (uint64)kama_kcopy_n_deref((void*)pa); //获取新分配的物理页，如果旧物理页引用计数为1，则直接返回原物理页地址，否则分配新页并复制内容
+    if(new == 0){
+        return -1; //分配失败
+    }
+    
+    //修改新的映射，恢复写标志，去掉cow标志
+    uint64 flags = (PTE_FLAGS(*pte) | PTE_W) & (~PTE_COW);
+    uvmunmap(p->pagetable, PGROUNDDOWN(va), 1, 0); //去掉原有映射，但不释放物理页
+    if(mappages(p->pagetable, PGROUNDDOWN(va), PGSIZE, new, flags) != 0){ //建立新的映射
+        panic("uvmcowcopy: mappages");
+      }
+    // --- 新增：刷新当前核心的 TLB ---
+    // sfence.vma 会刷新地址转换缓存，确保下一次访问使用新的页表条目
+    asm volatile("sfence.vma zero, %0" : : "r" (va));  
+    return 0;
+  }
