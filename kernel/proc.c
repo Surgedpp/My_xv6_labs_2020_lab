@@ -476,6 +476,7 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+        //保存当前c的context，加载并切换到p的context
         swtch(&c->context, &p->context);
 
         // Process is done running for now.

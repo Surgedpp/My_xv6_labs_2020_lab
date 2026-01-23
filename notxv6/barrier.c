@@ -30,7 +30,16 @@ barrier()
   // Block until all threads have called barrier() and
   // then increment bstate.round.
   //
-  
+  pthread_mutex_lock(&bstate.barrier_mutex); //上锁，防止线程1在进入阻塞期间，其他线程达到nthread，唤醒所以线程，导致线程1无法被唤醒
+  if(++bstate.nthread < nthread){
+      pthread_cond_wait(&bstate.barrier_cond,&bstate.barrier_mutex);
+  }
+  else{
+      bstate.nthread = 0;
+      bstate.round++;
+      pthread_cond_broadcast(&bstate.barrier_cond);
+  }
+  pthread_mutex_unlock(&bstate.barrier_mutex);
 }
 
 static void *

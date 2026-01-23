@@ -87,8 +87,8 @@ pipewrite(struct pipe *pi, uint64 addr, int n)
         release(&pi->lock);
         return -1;
       }
-      wakeup(&pi->nread);
-      sleep(&pi->nwrite, &pi->lock);
+      wakeup(&pi->nread); //缓冲区写满了的话，提醒在 &pi->nread上的进程来读数据
+      sleep(&pi->nwrite, &pi->lock); //DOC: pipewrite-sleep
     }
     if(copyin(pr->pagetable, &ch, addr + i, 1) == -1)
       break;
