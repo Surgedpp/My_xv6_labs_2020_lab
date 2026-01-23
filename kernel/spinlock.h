@@ -10,4 +10,10 @@ struct spinlock {
   int n;
 #endif
 };
-
+void initlock(struct spinlock *lk, char *name);
+void push_off(void);
+void pop_off(void);
+void
+acquire(struct spinlock *lk);
+void
+release(struct spinlock *lk);

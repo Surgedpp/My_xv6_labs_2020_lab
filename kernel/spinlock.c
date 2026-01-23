@@ -73,7 +73,7 @@ acquire(struct spinlock *lk)
   //   a5 = 1
   //   s1 = &lk->locked
   //   amoswap.w.aq a5, a5, (s1)
-  while(__sync_lock_test_and_set(&lk->locked, 1) != 0) {
+  while(__sync_lock_test_and_set(&lk->locked, 1) != 0) {  // while循环，直到获得锁前一直重试自旋
 #ifdef LAB_LOCK
     __sync_fetch_and_add(&(lk->nts), 1);
 #else
@@ -98,7 +98,7 @@ release(struct spinlock *lk)
   if(!holding(lk))
     panic("release");
 
-  lk->cpu = 0;
+  lk->cpu = 0;  //清除cpu字段信息
 
   // Tell the C compiler and the CPU to not move loads or stores
   // past this point, to ensure that all the stores in the critical
@@ -115,7 +115,7 @@ release(struct spinlock *lk)
   // On RISC-V, sync_lock_release turns into an atomic swap:
   //   s1 = &lk->locked
   //   amoswap.w zero, zero, (s1)
-  __sync_lock_release(&lk->locked);
+  __sync_lock_release(&lk->locked); //执行原子赋值
 
   pop_off();
 }
