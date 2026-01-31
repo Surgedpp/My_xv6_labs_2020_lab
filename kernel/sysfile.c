@@ -297,18 +297,38 @@ sys_open(void)
 
   begin_op();
 
+  //修改open函数，使其支持软连接操作，内核发现该文件是 T_SYMLINK 类型，会读取其中的路径，并重新寻找目标文件。
   if(omode & O_CREATE){
-    ip = create(path, T_FILE, 0, 0);
+    ip = create(path,T_FILE,0,0); //调用 create 函数以指定路径 path 创建一个普通文件（类型为 T_FILE）。
     if(ip == 0){
       end_op();
       return -1;
     }
-  } else {
-    if((ip = namei(path)) == 0){
-      end_op();
-      return -1;
-    }
-    ilock(ip);
+  }else {
+    int symlink_depth = 0;
+    while(1){   //通过循环调用namei函数，直到找到文件或者软连接的终点
+      if((ip = namei(path)) == 0){ //根据给定的路径 path 查找对应的 inode，返回查找结果inode指针
+        end_op();
+        return -1;
+      }
+      ilock(ip);
+      if(ip->type == T_SYMLINK && (omode & O_NOFOLLOW)==0){  //如果当前仍指向软连接
+        if(++symlink_depth > 10){ //为防止出现无线循环，超过10次就退出
+          iunlockput(ip);
+          end_op();
+          return -1;
+        }
+        if(readi(ip,0,(uint64)path,0,MAXPATH)<0){ //读取连接的目标路径
+          iunlockput(ip);
+          end_op();
+          return -1;
+        }
+        iunlockput(ip);
+      }
+      else 
+        break;
+      }
+
     if(ip->type == T_DIR && omode != O_RDONLY){
       iunlockput(ip);
       end_op();
@@ -345,6 +365,8 @@ sys_open(void)
     itrunc(ip);
   }
 
+  
+  
   iunlock(ip);
   end_op();
 
@@ -482,5 +504,30 @@ sys_pipe(void)
     fileclose(wf);
     return -1;
   }
+  return 0;
+}
+
+uint64 sys_symlink(void){
+  struct inode* ip;
+  char target[MAXPATH],path[MAXPATH];
+
+  if(argstr(0,target,MAXPATH) < 0 || argstr(1,path,MAXPATH) < 0){
+      return -1;
+  }
+
+  begin_op(); //标记文件操作系统开始，检查日志系统
+
+  ip = create(path,T_SYMLINK,0,0);  //创建一个新inode,路径为path，类型为T_SYMLINK
+  if(ip == 0){
+    end_op();
+    return -1;
+  }
+
+  if(writei(ip,0,(uint64)target,0,strlen(target)) < 0){ //将target路径写进inode
+    end_op();
+    return -1;
+  }
+  iunlockput(ip);
+  end_op();
   return 0;
 }

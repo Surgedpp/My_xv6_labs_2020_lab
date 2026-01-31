@@ -96,7 +96,7 @@ read_head(void)
   brelse(buf);
 }
 
-// Write in-memory log header to disk.
+// Write in-memory log header to disk.  将内存中的日志头写入磁盘
 // This is the true point at which the
 // current transaction commits.
 static void
@@ -106,11 +106,11 @@ write_head(void)
   struct logheader *hb = (struct logheader *) (buf->data);
   int i;
   hb->n = log.lh.n;
-  for (i = 0; i < log.lh.n; i++) {
-    hb->block[i] = log.lh.block[i];
+  for (i = 0; i < log.lh.n; i++) {  
+    hb->block[i] = log.lh.block[i]; // 将内存中记录的修改块号数组复制到磁盘缓冲区
   }
-  bwrite(buf);
-  brelse(buf);
+  bwrite(buf);  //写回磁盘
+  brelse(buf);  //释放缓冲区
 }
 
 static void
@@ -218,7 +218,7 @@ log_write(struct buf *b)
 
   if (log.lh.n >= LOGSIZE || log.lh.n >= log.size - 1)
     panic("too big a transaction");
-  if (log.outstanding < 1)
+  if (log.outstanding < 1) 
     panic("log_write outside of trans");
 
   acquire(&log.lock);

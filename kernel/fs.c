@@ -374,37 +374,66 @@ iunlockput(struct inode *ip)
 
 // Return the disk block address of the nth block in inode ip.
 // If there is no such block, bmap allocates one.
+//  块映射处理，将第bn个块映射到磁盘的块号，并返回
 static uint
 bmap(struct inode *ip, uint bn)
 {
   uint addr, *a;
   struct buf *bp;
 
-  if(bn < NDIRECT){
-    if((addr = ip->addrs[bn]) == 0)
+  if(bn < NDIRECT){ // 直接块处理
+    if((addr = ip->addrs[bn]) == 0) //如果对应的物理块为0，则分配一个物理块
       ip->addrs[bn] = addr = balloc(ip->dev);
     return addr;
   }
-  bn -= NDIRECT;
+  // 一级间接块处理
+  bn -= NDIRECT;  // 块号减去直接块数，得到间接块的逻辑块号
 
-  if(bn < NINDIRECT){
+  if(bn < NINDIRECT){ // 间接块处理
     // Load indirect block, allocating if necessary.
     if((addr = ip->addrs[NDIRECT]) == 0)
-      ip->addrs[NDIRECT] = addr = balloc(ip->dev);
+      ip->addrs[NDIRECT] = addr = balloc(ip->dev);  //分配一个空闲块来存其他块的索引
     bp = bread(ip->dev, addr);
-    a = (uint*)bp->data;
-    if((addr = a[bn]) == 0){
+    a = (uint*)bp->data;  // a是间接块的索引，把这 1024 字节看作一个包含 256 个磁盘地址（每个 4 字节）的数组。
+    if((addr = a[bn]) == 0){  //检查bn索引对应的物理块是否为0，如果是0则重新分配
       a[bn] = addr = balloc(ip->dev);
-      log_write(bp);
+      log_write(bp);  // 更新日志
     }
     brelse(bp);
     return addr;
   }
+    //二级块处理
+    bn -= NINDIRECT;
+
+    if(bn < ND_INDIRECT){
+       if((addr = ip->addrs[NDIRECT+1]) == 0)
+        ip->addrs[NDIRECT+1] = addr = balloc(ip->dev);
+      bp = bread(ip->dev, addr);
+      a = (uint*)bp->data;
+      //step1:先找到是哪个一级索引块
+      if((addr = a[bn / NINDIRECT])==0) // bn处在二级索引中间级的第 bn/NINDIRECT 个索引处 
+      {
+        a[bn / NINDIRECT] = addr = balloc(ip->dev); 
+        log_write(bp);  // 更新日志
+      }
+    brelse(bp);
+
+    //step2:再在一级索引块中完善
+    bn %= NINDIRECT;  // bn处在当前256个地址池中的具体偏移位置
+    bp = bread(ip->dev, addr);
+     a = (uint*)bp->data;  // a是间接块的索引，把这 1024 字节看作一个包含 256 个磁盘地址（每个 4 字节）的数组。
+    if((addr = a[bn]) == 0){  //检查bn索引对应的物理块是否为0，如果是0则重新分配
+      a[bn] = addr = balloc(ip->dev);
+      log_write(bp);  // 更新日志
+    }
+    brelse(bp);
+    return addr;
+  } 
 
   panic("bmap: out of range");
 }
 
-// Truncate inode (discard contents).
+// Truncate inode (discard contents). 释放所映射的所有数据块
 // Caller must hold ip->lock.
 void
 itrunc(struct inode *ip)
@@ -412,14 +441,14 @@ itrunc(struct inode *ip)
   int i, j;
   struct buf *bp;
   uint *a;
-
+  // 释放直接块的映射
   for(i = 0; i < NDIRECT; i++){
     if(ip->addrs[i]){
       bfree(ip->dev, ip->addrs[i]);
       ip->addrs[i] = 0;
     }
   }
-
+  // 释放一级间接块的映射
   if(ip->addrs[NDIRECT]){
     bp = bread(ip->dev, ip->addrs[NDIRECT]);
     a = (uint*)bp->data;
@@ -431,7 +460,27 @@ itrunc(struct inode *ip)
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
   }
-
+  // 释放二级间接块的映射
+  if(ip->addrs[NDIRECT+1]){
+    bp = bread(ip->dev, ip->addrs[NDIRECT+1]);
+    a = (uint*)bp->data;
+    for(j = 0; j < NINDIRECT; j++){
+      if(a[j]){
+        struct buf* bp2 = bread(ip->dev,a[j]);
+        uint* a2 = (uint*)bp2->data;
+        for(int i=0;i<NINDIRECT;i++){ 
+          if(a2[i])
+            bfree(ip->dev,a2[i]);
+        }
+          brelse(bp2);
+          bfree(ip->dev,a[j]);
+        }
+      }
+      brelse(bp);
+      bfree(ip->dev,ip->addrs[NDIRECT+1]);
+      ip->addrs[NDIRECT+1] = 0;
+    }
+   
   ip->size = 0;
   iupdate(ip);
 }
