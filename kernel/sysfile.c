@@ -4,6 +4,21 @@
 // user code, and calls into file.c and fs.c.
 //
 
+// 确保mmap相关常量定义
+#ifndef LAB_MMAP
+#define LAB_MMAP
+#endif
+
+#ifndef PROT_NONE
+#define PROT_NONE       0x0
+#define PROT_READ       0x1
+#define PROT_WRITE      0x2
+#define PROT_EXEC       0x4
+
+#define MAP_SHARED      0x01
+#define MAP_PRIVATE     0x02
+#endif
+
 #include "types.h"
 #include "riscv.h"
 #include "defs.h"
@@ -15,7 +30,7 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
-
+#include "memlayout.h"
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
 static int
@@ -481,6 +496,142 @@ sys_pipe(void)
     fileclose(rf);
     fileclose(wf);
     return -1;
+  }
+  return 0;
+}
+
+// 参考linux的mmap函数，实现mmap系统函数的调用
+uint64 sys_mmap(void){
+  uint64 addr, sz,offset;
+  int prot,flag,fd;
+  struct file* f;
+
+  //读取传入参数
+  if(argaddr(0,&addr)<0 || argaddr(1,&sz)<0 || argint(2,&prot)<0 || argint(3,&flag)<0 || argfd(4,&fd,&f)<0 || argaddr(5,&offset)<0 || sz ==0)
+    return -1;
+  //以下情况直接返回-1
+  if(((!f->readable) && (prot &(PROT_READ)))||(!f->writable && (prot & (PROT_WRITE) && !(flag & MAP_PRIVATE)))) //源文件不可写，vma映射为可写并且设置了将修改写回源文件
+  {
+    return -1;
+  }
+   sz = PGROUNDUP(sz);
+   struct proc* p = myproc();
+   struct kama_vma* v = 0;
+   uint64 vaend = MMAPEND;  //候选空闲区域的结束地址，即最高地址
+
+   //遍历查询未被使用的vma，并且计算当前已使用的va的最低地址
+   for(int i=0;i<NVMA;i++){
+    struct kama_vma* vv = &p->vmas[i];
+    if(vv->valid == 0){ //找到了空闲的
+        if(v == 0){
+          v = &p->vmas[i];
+          v->valid = 1;
+        }
+    }
+    else if(vv->vastart < vaend){ //收缩结束地址，xv6 通常从高地址向低地址搜索 mmap 空间，所以 vaend 是“搜索起点”
+      vaend = PGROUNDDOWN(vv->vastart);
+    }
+   }
+
+   //循环结束，若没有找到空闲的vma
+   if(v == 0){
+    panic("mmap: no free vma");
+   }
+
+   //给找到的新vma设置属性
+   v->vastart = vaend - sz;
+   v->sz = sz;
+   v->f = f;
+   v->offset = offset;
+   v->prot = prot;
+   v->flags = flag;
+
+   //增加源文件引用数
+   filedup(v->f);
+
+   return v->vastart;
+}
+
+// 通过虚拟地址寻到当前进程对应的vma
+struct kama_vma* findvma(struct proc* p,uint64 va){
+  for(int i=0;i<NVMA;i++){
+    struct kama_vma* vv = &p->vmas[i];
+    if(vv->valid == 1 && va >= (vv->vastart) && va < (vv->vastart + vv->sz)){
+      return vv;
+    }
+  }
+  return 0;
+}
+
+//仿照lab5 lazy 实现惰性分配，只有在访问的时候才进行磁盘操作，即给虚拟地址分配物理页并建立映射
+int vmaalloc(uint64 va){
+  struct proc* p = myproc();
+  struct kama_vma* v = findvma(p, va);
+  if(v == 0) return 0; // 找不到对应的 VMA，确实是非法地址
+
+  // 1. 关键：将 va 对齐到页起始地址
+  uint64 va_aligned = PGROUNDDOWN(va);
+
+  // 分配物理地址
+  void* pa = kalloc();
+  if(pa == 0) return -1; // 不要轻易 panic，让 usertrap 处理内存不足
+  memset(pa, 0, PGSIZE);
+
+  // 2. 计算文件偏移
+  // 这里计算当前页对应的文件起始位置
+  uint64 file_offset = v->offset + (va_aligned - v->vastart);
+
+  begin_op();
+  ilock(v->f->ip);
+  // readi 第三个参数设为 0 表示 pa 是内核虚拟地址（xv6 物理地址和内核虚拟地址是线性映射的）
+  readi(v->f->ip, 0, (uint64)pa, file_offset, PGSIZE);
+  iunlock(v->f->ip);
+  end_op();
+
+  // 3. 动态转换权限
+  int pte_flags = PTE_U; // 必须有用户位
+  if(v->prot & PROT_READ)  pte_flags |= PTE_R;
+  if(v->prot & PROT_WRITE) pte_flags |= PTE_W;
+  if(v->prot & PROT_EXEC)  pte_flags |= PTE_X;
+
+  // 4. 使用对齐后的地址进行映射
+  if(mappages(p->pagetable, va_aligned, PGSIZE, (uint64)pa, pte_flags) < 0){
+    kfree(pa);
+    return -1;
+  }
+  return 1;
+}
+
+//相应地实现sys_munmap(),释放vma映射的页
+uint64 sys_munmap(void){
+  uint64 addr,sz;
+  
+  if(argaddr(0,&addr)<0 || argaddr(1,&sz)<0 || sz == 0)
+    return -1;
+  struct proc* p =myproc();
+  struct kama_vma* v = findvma(p,addr);
+  if(v==0)
+    return -1;
+  if(addr > v->vastart && addr+sz < v->vastart+v->sz) //释放的区域不能在vma中“打洞”
+    return -1;
+  
+  uint64 addr_alinged = addr;
+  if(addr > v->vastart)             
+    addr_alinged = PGROUNDUP(addr); //如果 addr 没对齐到页边界（例如在页中间），PGROUNDUP 会将地址向上取整到下一个页的开头
+  int nunmap = sz - (addr_alinged - addr); //本来要释放sz个字节，由于重新取整，需要重新计算要释放的字节数
+  if(nunmap < 0) nunmap = 0;
+
+  vmaunmap(p->pagetable,addr_alinged,nunmap,v); //从addr_alinged开始释放nunmap个字节，对应uvmunmap()
+
+  if(addr <= v->vastart && addr+sz > v->vastart){ //从VMA的头部起始段开始释放内存
+    v->offset+= addr+sz-v->vastart; //偏移量加上本次从VMA头部切掉的字节数
+    v->vastart = addr+sz; //更新vastart的起始位置，从释放完的那个点开始
+  }
+  v->sz -= sz;  //减少vma总长度
+
+  if(v->sz <= 0){ //xv6 默认vma总长度小于等于0时，进行销毁，关闭，取消映射
+    fileclose(v->f);
+    v->valid = 0;
   }
   return 0;
 }

@@ -82,6 +82,17 @@ struct trapframe {
 
 enum procstate { UNUSED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+//自定义一个虚拟内存区结构体，用来记录mmap创建的虚拟内存地址
+struct kama_vma{
+  int valid;      //该虚拟内存区域是否已被映射
+  uint64 vastart; //虚拟内存起始地址
+  uint64 sz;      //虚拟内存大小
+  struct file* f; //映射的文件
+  int prot;       //映射文件的权限
+  int flags;      //标记映射内存的修改是否写回到文件
+  uint64 offset;  //映射文件的偏移
+};
+#define NVMA 16 //虚拟内存区域数量
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -103,4 +114,6 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  struct kama_vma vmas[NVMA];  //mmap虚拟内存映射地址数组
 };
+

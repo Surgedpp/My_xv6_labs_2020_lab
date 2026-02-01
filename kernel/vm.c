@@ -6,6 +6,26 @@
 #include "defs.h"
 #include "fs.h"
 
+#include "fcntl.h"
+#include "spinlock.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "proc.h"
+
+// 确保mmap相关常量定义
+#ifndef LAB_MMAP
+#define LAB_MMAP
+#endif
+
+#ifndef PROT_NONE
+#define PROT_NONE       0x0
+#define PROT_READ       0x1
+#define PROT_WRITE      0x2
+#define PROT_EXEC       0x4
+
+#define MAP_SHARED      0x01
+#define MAP_PRIVATE     0x02
+#endif
 /*
  * the kernel's page table.
  */
@@ -15,6 +35,7 @@ extern char etext[];  // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
 
+extern int vmaalloc(uint64 va);
 // Make a direct-map page table for the kernel.
 pagetable_t
 kvmmake(void)
@@ -169,11 +190,11 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     panic("uvmunmap: not aligned");
 
   for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
-    if((pte = walk(pagetable, a, 0)) == 0)
+    if((pte = walk(pagetable, a, 0)) == 0)  //检查虚拟地址a是否在页表中存在
       panic("uvmunmap: walk");
     if((*pte & PTE_V) == 0)
       panic("uvmunmap: not mapped");
-    if(PTE_FLAGS(*pte) == PTE_V)
+    if(PTE_FLAGS(*pte) == PTE_V)    //仅有PTE_V标志位，说明是中间节点
       panic("uvmunmap: not a leaf");
     if(do_free){
       uint64 pa = PTE2PA(*pte);
@@ -427,5 +448,43 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
     return 0;
   } else {
     return -1;
+  }
+}
+
+// vmaunmap()函数，释放mmap映射的页，根据PTE_D和MAP_SHARED判断是否将修改写回磁盘
+void vmaunmap(pagetable_t pagetable,uint64 va,uint64 nbytes,struct kama_vma* v){
+  uint64 a;
+  pte_t* pte; //指向页表项的指针
+  for(a = va; a < va + nbytes; a += PGSIZE){
+    if((pte = walk(pagetable,a,0)) == 0)
+      continue;
+    
+    if(PTE_FLAGS(*pte) == PTE_V){
+      panic("vmaunmap: not a leaf");
+    }
+
+    if(*pte & PTE_V){
+      uint64 pa = PTE2PA(*pte);
+      if((*pte & PTE_D) && (v->flags & MAP_SHARED)){  //满足两个条件，说明该地址页被修改过，需要写回磁盘
+        begin_op();
+        ilock(v->f->ip);
+        uint64 aoff = a - v->vastart; //相对于vma的偏移量
+        if(aoff < 0)
+            //映射区的第一个页面， 映射起点v->vastart不在页面起始位置，如果a是页面起始位置，则aoff为负数
+            writei(v->f->ip, 0 , pa+(-aoff),v->offset,PGSIZE+aoff); 
+        else if(aoff + PGSIZE > v->sz)
+            //映射区的最后一个页面，v->sz不是PGSIZE的整数倍，导致最后一个页面只有一部分属于该映射
+          writei(v->f->ip, 0 , pa, v->offset+aoff, v->sz-aoff);
+        else 
+            //中间页
+          writei(v->f->ip, 0 , pa, v->offset+aoff, PGSIZE);
+
+        iunlock(v->f->ip); 
+        end_op();
+      }
+      // 注意：这里不直接释放物理内存，让调用者决定是否释放
+      // 物理内存的释放应该在适当的时机进行，避免影响页表结构
+      *pte = 0; // 仅清除页表项映射
+    }
   }
 }

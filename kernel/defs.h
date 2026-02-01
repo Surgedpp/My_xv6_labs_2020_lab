@@ -8,7 +8,9 @@ struct spinlock;
 struct sleeplock;
 struct stat;
 struct superblock;
+struct kama_vma;
 
+int vmaalloc(uint64 va);
 // bio.c
 void            binit(void);
 struct buf*     bread(uint, uint);
@@ -171,7 +173,7 @@ uint64          walkaddr(pagetable_t, uint64);
 int             copyout(pagetable_t, uint64, char *, uint64);
 int             copyin(pagetable_t, char *, uint64, uint64);
 int             copyinstr(pagetable_t, char *, uint64, uint64);
-
+void            vmaunmap(pagetable_t pagetable,uint64 va,uint64 nbytes,struct kama_vma* v);
 // plic.c
 void            plicinit(void);
 void            plicinithart(void);
