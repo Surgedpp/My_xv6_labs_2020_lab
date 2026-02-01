@@ -102,7 +102,31 @@ e1000_transmit(struct mbuf *m)
   // the TX descriptor ring so that the e1000 sends it. Stash
   // a pointer so that it can be freed after sending.
   //
+  acquire(&e1000_lock);   // 1.获取E1000锁，保证线程安全
+
+  uint32 idx = regs[E1000_TDT]; // 2.获取传输buf环的下一个可用索引
+  struct tx_desc* desc = &tx_ring[idx]; //获取当前传输buf的描述符指针
+
+  if((desc->status & E1000_TXD_STAT_DD)==0){  //3.检查状态：E1000没有完成之前的传输请求，此时用完了环形buf列表，缓冲区无空闲
+    release(&e1000_lock);
+    return -1;
+  }
+
+  if(tx_mbufs[idx]) // 4.清理资源：如果当前索引位置的buf不为空，则释放
+  {
+    mbuffree(tx_mbufs[idx]);
+    tx_mbufs[idx] = 0;
+  }
+
+  //5.更新desc描述符与mubf缓冲区
+  desc->addr = (uint64) m->head;    // mbuf的地址填入发送描述符中
+  desc->length = m->len;            // mbuf的长度填入发送描述符中
+  desc->cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS; // 设置传输命令，EOP表示以太网帧的结束，RS表示报告发送状态
+  tx_mbufs[idx] = m;                //将mbuf关联到发送描述符
   
+  //更新发送描述符环的尾指针
+  regs[E1000_TDT] = (regs[E1000_TDT]+1)% TX_RING_SIZE;
+  release(&e1000_lock);
   return 0;
 }
 
@@ -115,6 +139,27 @@ e1000_recv(void)
   // Check for packets that have arrived from the e1000
   // Create and deliver an mbuf for each packet (using net_rx()).
   //
+
+  //1.循环检查读指针
+  while(1){
+    uint32 idx = (regs[E1000_RDT]+1)% RX_RING_SIZE; //下一个接收描述符的索引
+    struct rx_desc* desc = &rx_ring[idx];           //当前接收描述符的指针
+
+    if((desc->status & E1000_RXD_STAT_DD)==0) //环中无数据，退出
+        return ;
+    //接受描述符中数据包的长度设置到mbuf的长度字段中
+    rx_mbufs[idx]->len = desc->length;
+    //将缓冲区传递给网络层进行处理
+    net_rx(rx_mbufs[idx]);
+    
+    //补充mbuf缓冲区，将新mbuf的地址设置为接收描述符的地址，状态清空，以便下一次tx中使用
+    rx_mbufs[idx] = mbufalloc(0);
+    desc->addr = (uint64)rx_mbufs[idx]->head;
+    desc->status = 0;
+    
+    //将接收描述符环的尾指针设置为当前索引,及时更新RDT
+    regs[E1000_RDT] = idx;
+  }
 }
 
 void
