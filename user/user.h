@@ -28,6 +28,10 @@ int uptime(void);
 int connect(uint32, uint16, uint16);
 #endif
 
+// 优先级调度
+int setpriority(int pid, int prio);
+int getpriority(int pid);
+
 // ulib.c
 int stat(const char*, struct stat*);
 char* strcpy(char*, const char*);

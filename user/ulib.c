@@ -134,3 +134,17 @@ memcpy(void *dst, const void *src, uint n)
 {
   return memmove(dst, src, n);
 }
+
+// 设置进程优先级
+int
+setpriority(int pid, int prio)
+{
+  return syscall(SYS_setpriority, pid, prio);
+}
+
+// 获取进程优先级
+int
+getpriority(int pid)
+{
+  return syscall(SYS_getpriority, pid);
+}

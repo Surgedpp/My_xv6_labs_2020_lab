@@ -68,7 +68,7 @@ usertrap(void)
   } else if((which_dev = devintr()) != 0){
     // ok
   } else {
-
+  //which_dev == 1：外部中断 (External Interrupt) scause 的值为9，表示外部中断
     
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
@@ -78,10 +78,21 @@ usertrap(void)
   if(lockfree_read4(&p->killed))
     exit(-1);
   
-
-  // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
-    yield();
+  // 给 up the CPU if this is a timer interrupt.
+  if(which_dev == 2) { // timer interrupt
+    // 更新所有进程的老化计数器
+    update_all_aging();
+    
+    // 检查是否需要抢占
+    struct proc *best = find_best_process();
+    if(best && best->dynamic_priority > p->dynamic_priority) {
+      // 有更高优先级进程，触发抢占
+      yield();
+    } else {
+      // 否则正常让出 CPU
+      yield();
+    }
+  }
 
   usertrapret();
 }

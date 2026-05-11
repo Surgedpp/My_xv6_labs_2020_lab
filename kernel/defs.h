@@ -110,6 +110,13 @@ int             either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
 int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
 void            procdump(void);
 
+// 优先级调度相关
+void            rqinit(void);
+struct proc*    find_best_process(void);
+void            enqueue_by_priority(struct proc *p);
+void            update_aging(struct proc *p);
+void            update_all_aging(void);
+
 // swtch.S
 void            swtch(struct context*, struct context*);
 

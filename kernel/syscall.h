@@ -30,3 +30,5 @@
 #define SYS_mmap   27
 #define SYS_munmap 28
 #define SYS_connect 29
+#define SYS_setpriority 30
+#define SYS_getpriority 31

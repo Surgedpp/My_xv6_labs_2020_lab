@@ -82,6 +82,22 @@ struct trapframe {
 
 enum procstate { UNUSED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+// 优先级定义
+#define MIN_PRIORITY    0    // 最低优先级
+#define MAX_PRIORITY   20    // 最高优先级
+#define DEFAULT_PRIORITY 10  // 默认优先级
+#define PRIORITY_THRESHOLD 5  // 老化阈值
+
+// 运行队列结构（多级反馈队列）
+struct run_queue {
+  struct spinlock lock;
+  struct proc *head[MAX_PRIORITY + 1];  // 每个优先级一个队列
+  struct proc *tail[MAX_PRIORITY + 1];
+  uint queue_bitmap;  // 快速查找非空队列（位图优化）
+};
+
+extern struct run_queue rq;
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -103,4 +119,13 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  
+  // 优先级调度相关字段
+  int priority;                // 静态优先级 (0-20)
+  int dynamic_priority;        // 动态优先级 (用于老化算法)
+  uint64 cpu_time;             // 占用 CPU 时间片计数
+  uint64 wait_time;            // 等待时间计数
+  
+  // 运行队列链表指针
+  struct proc *next;           // Next process in run queue
 };

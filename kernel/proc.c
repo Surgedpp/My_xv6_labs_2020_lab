@@ -15,9 +15,13 @@ struct proc *initproc;
 int nextpid = 1;
 struct spinlock pid_lock;
 
+// 全局运行队列（多级反馈队列）
+struct run_queue rq;
+
 extern void forkret(void);
 static void wakeup1(struct proc *chan);
 static void freeproc(struct proc *p);
+static void dequeue(struct proc *p);  // 前置声明
 
 extern char trampoline[]; // trampoline.S
 
@@ -45,9 +49,16 @@ procinit(void)
   struct proc *p;
   
   initlock(&pid_lock, "nextpid");
+  rqinit();  // 初始化运行队列
+  
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
       p->kstack = KSTACK((int) (p - proc));
+      // 初始化优先级字段
+      p->priority = DEFAULT_PRIORITY;
+      p->dynamic_priority = DEFAULT_PRIORITY;
+      p->cpu_time = 0;
+      p->wait_time = 0;
   }
 }
 
@@ -97,7 +108,7 @@ allocpid() {
 // and return with p->lock held.
 // If there are no free procs, or a memory allocation fails, return 0.
 static struct proc*
-allocproc(void)
+allocproc(void) //实现分配一个新的进程结构体，并为其分配内核栈和页表等资源
 {
   struct proc *p;
 
@@ -113,6 +124,10 @@ allocproc(void)
 
 found:
   p->pid = allocpid();
+  p->priority = DEFAULT_PRIORITY;
+  p->dynamic_priority = DEFAULT_PRIORITY;
+  p->cpu_time = 0;
+  p->wait_time = 0;
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -471,27 +486,30 @@ scheduler(void)
     // Avoid deadlock by ensuring that devices can interrupt.
     intr_on();
     
-    int nproc = 0;
-    for(p = proc; p < &proc[NPROC]; p++) {
+    // 查找最优进程
+    p = find_best_process();
+    
+    if(p != 0) {
       acquire(&p->lock);
-      if(p->state != UNUSED) {
-        nproc++;
-      }
+      
+      // 确保进程状态正确
       if(p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
+        // 切换到选中进程
         p->state = RUNNING;
         c->proc = p;
+        
+        // 从运行队列移除
+        dequeue(p);
+        
         swtch(&c->context, &p->context);
-
+        
         // Process is done running for now.
         // It should have changed its p->state before coming back.
         c->proc = 0;
       }
       release(&p->lock);
-    }
-    if(nproc <= 2) {   // only init and sh exist
+    } else {
+      // 没有就绪进程，等待中断
       intr_on();
       asm volatile("wfi");
     }
@@ -531,6 +549,13 @@ yield(void)
 {
   struct proc *p = myproc();
   acquire(&p->lock);
+  
+  // 老化更新
+  update_aging(p);
+  
+  // 按优先级插入运行队列（总是放到队尾）
+  enqueue_by_priority(p);
+  
   p->state = RUNNABLE;
   sched();
   release(&p->lock);
@@ -697,7 +722,142 @@ procdump(void)
       state = states[p->state];
     else
       state = "???";
-    printf("%d %s %s", p->pid, state, p->name);
+    printf("%d %s %s priority=%d dynamic=%d\n", p->pid, state, p->name, p->priority, p->dynamic_priority);
     printf("\n");
+  }
+}
+
+// ==================== 优先级调度相关实现 ====================
+
+// 初始化运行队列
+void
+rqinit()
+{
+  initlock(&rq.lock, "run queue");
+  for(int i = 0; i <= MAX_PRIORITY; i++) {
+    rq.head[i] = 0;
+    rq.tail[i] = 0;
+  }
+  rq.queue_bitmap = 0;
+}
+
+// 查找最优进程（最高优先级的队首进程）
+struct proc*
+find_best_process()
+{
+  // 使用位图快速查找最高非空队列
+  if(rq.queue_bitmap == 0)
+    return 0;
+  
+  // 使用位运算快速找到最高优先级的非空队列
+  // __builtin_clz 计算前导零的个数，31-clz 得到最高位1的位置
+  int highest_prio = 31 - __builtin_clz(rq.queue_bitmap);
+  
+  // 确保不超过最大优先级范围
+  if(highest_prio > MAX_PRIORITY)
+    highest_prio = MAX_PRIORITY;
+  
+  return rq.head[highest_prio];
+}
+
+// 按优先级将进程加入运行队列
+void
+enqueue_by_priority(struct proc *p)
+{
+  int prio = p->dynamic_priority;
+  
+  // 边界检查
+  if(prio < MIN_PRIORITY)
+    prio = MIN_PRIORITY;
+  if(prio > MAX_PRIORITY)
+    prio = MAX_PRIORITY;
+  
+  // 加入对应优先级的队列尾部（FIFO）
+  if(rq.head[prio] == 0) {
+    // 队列为空
+    rq.head[prio] = p;
+    rq.tail[prio] = p;
+    // 设置位图
+    rq.queue_bitmap |= (1 << prio);
+  } else {
+    // 队列非空，加入尾部
+    rq.tail[prio]->next = p;
+    rq.tail[prio] = p;
+  }
+  p->next = 0;  // 清空 next 指针
+}
+
+// 从运行队列中移除进程
+static void
+dequeue(struct proc *p)
+{
+  int prio = p->dynamic_priority;
+  
+  if(prio < MIN_PRIORITY || prio > MAX_PRIORITY)
+    return;
+  
+  if(rq.head[prio] == p) {
+    // 是队首元素
+    rq.head[prio] = p->next;
+    if(rq.head[prio] == 0) {
+      // 队列变空
+      rq.tail[prio] = 0;
+      rq.queue_bitmap &= ~(1 << prio);
+    }
+  } else {
+    // 在队列中间或尾部，需要遍历查找
+    struct proc *prev = rq.head[prio];
+    while(prev && prev->next != p) {
+      prev = prev->next;
+    }
+    if(prev) {
+      prev->next = p->next;
+      if(p == rq.tail[prio]) {
+        rq.tail[prio] = prev;
+      }
+    }
+  }
+  p->next = 0;
+}
+
+// 老化算法更新
+void
+update_aging(struct proc *p)
+{
+  if(p->state == RUNNING) {
+    // 运行进程：增加 CPU 时间
+    p->cpu_time++;
+    
+    // 如果运行时间过长，降低动态优先级（惩罚机制）
+    if(p->cpu_time > p->wait_time + PRIORITY_THRESHOLD) {
+      if(p->dynamic_priority > MIN_PRIORITY) {
+        p->dynamic_priority--;
+      }
+      p->cpu_time /= 2;  // 重置计数器
+      p->wait_time /= 2;
+    }
+  } else if(p->state == RUNNABLE) {
+    // 等待进程：增加等待时间
+    p->wait_time++;
+    
+    // 如果等待时间过长，提升动态优先级（老化提升，防止饥饿）
+    if(p->wait_time > PRIORITY_THRESHOLD) {
+      if(p->dynamic_priority < MAX_PRIORITY) {
+        p->dynamic_priority++;
+      }
+      p->wait_time = 0;  // 重置计数器
+    }
+  }
+}
+
+// 更新所有进程的老化计数器
+void
+update_all_aging()
+{
+  struct proc *p;
+  for(p = proc; p < &proc[NPROC]; p++) {
+    if(p->state == RUNNING || p->state == RUNNABLE) {
+      update_aging(p);
+    }
   }
 }
